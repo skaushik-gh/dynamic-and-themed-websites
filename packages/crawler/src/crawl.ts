@@ -5,6 +5,7 @@ import { extractPage } from "./extract.js";
 import { fetchPage } from "./fetch.js";
 import { closeBrowser, fetchWithPlaywright } from "./playwrightFallback.js";
 import { getRobots } from "./robots.js";
+import { fetchSitemapUrls } from "./sitemap.js";
 
 export interface CrawlOptions {
   maxPages?: number;
@@ -33,11 +34,74 @@ export async function crawlSite(
   const maxDepth = options.maxDepth ?? config.maxDepth;
   const delayMs = 1000 / Math.max(config.rateLimit.requestsPerSecond, 0.1);
 
+  // The frontier is partitioned by seed lineage (which config.seeds entry a
+  // page was ultimately discovered from) and drained round-robin across
+  // lineages, FIFO within each. A single flat FIFO queue lets whichever
+  // seed happens to have a wide depth-1 fan-out (e.g. a homepage that links
+  // to dozens of sibling sites) starve a seed with a narrower but deeper
+  // tree — round-robin-by-lineage instead gives every requested seed (and
+  // therefore every requested view's primary source) a fair share of the
+  // page budget, while still letting BFS go deep *within* each seed's own
+  // tree rather than skimming one page per host.
   const visited = new Set<string>();
-  const queue: { url: string; depth: number }[] = [];
+  const queued = new Set<string>();
+  const buckets = new Map<string, { url: string; depth: number }[]>();
+  const bucketOrder: string[] = [];
+  let pendingCount = 0;
+  let rrPointer = -1;
+
+  const enqueue = (raw: string, depth: number, lineage: string) => {
+    const normalized = normalizeUrl(raw, raw);
+    if (!normalized || queued.has(normalized)) return;
+    let host: string;
+    try {
+      host = new URL(normalized).hostname;
+    } catch {
+      return;
+    }
+    if (!isInScope(host, config.allowedSubdomains)) return;
+    queued.add(normalized);
+    let bucket = buckets.get(lineage);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(lineage, bucket);
+      bucketOrder.push(lineage);
+    }
+    bucket.push({ url: normalized, depth });
+    pendingCount++;
+  };
+
+  const dequeue = (): { url: string; depth: number; lineage: string } | undefined => {
+    for (let i = 0; i < bucketOrder.length; i++) {
+      rrPointer = (rrPointer + 1) % bucketOrder.length;
+      const lineage = bucketOrder[rrPointer];
+      const bucket = buckets.get(lineage);
+      if (bucket && bucket.length > 0) {
+        pendingCount--;
+        const item = bucket.shift();
+        if (!item) continue;
+        return { ...item, lineage };
+      }
+    }
+    return undefined;
+  };
+
   for (const seed of config.seeds) {
-    const normalized = normalizeUrl(seed, seed);
-    if (normalized) queue.push({ url: normalized, depth: 0 });
+    const lineage = new URL(seed).hostname;
+    enqueue(seed, 0, lineage);
+  }
+
+  // Pull each seed origin's sitemap to seed BFS more completely than pure
+  // link-following (e.g. content not reachable from the homepage nav).
+  const seedOrigins = new Set(config.seeds.map((s) => new URL(s).origin));
+  for (const origin of seedOrigins) {
+    const lineage = new URL(origin).hostname;
+    try {
+      const sitemapUrls = await fetchSitemapUrls(origin, config.userAgent);
+      for (const url of sitemapUrls) enqueue(url, 0, lineage);
+    } catch {
+      // sitemap is an optional aid; ignore failures
+    }
   }
 
   const candidateSubdomains = new Set<string>();
@@ -47,8 +111,8 @@ export async function crawlSite(
   let pagesRenderedWithPlaywright = 0;
   let outOfScopeLinksFound = 0;
 
-  while (queue.length > 0 && pagesCrawled < maxPages) {
-    const item = queue.shift();
+  while (pendingCount > 0 && pagesCrawled < maxPages) {
+    const item = dequeue();
     if (!item) break;
     if (visited.has(item.url)) continue;
     visited.add(item.url);
@@ -165,7 +229,7 @@ export async function crawlSite(
       }
 
       if (inScope && item.depth < maxDepth && !visited.has(target)) {
-        queue.push({ url: target, depth: item.depth + 1 });
+        enqueue(target, item.depth + 1, item.lineage);
       }
     }
 

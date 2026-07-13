@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { prisma } from "@dtw/db";
-import { crawlSite, loadSiteConfig } from "@dtw/crawler";
+import { crawlSite, discoverSubdomains, loadSiteConfig } from "@dtw/crawler";
 
 const [, , command, ...rest] = process.argv;
 
@@ -57,6 +57,22 @@ async function cmdCrawl(args: Record<string, string>) {
   console.log(`  Duration:                   ${(stats.durationMs / 1000).toFixed(1)}s`);
 }
 
+async function cmdDiscoverSubdomains(args: Record<string, string>) {
+  const domain = args.domain;
+  if (!domain) {
+    console.error("Missing --domain=<domain>");
+    process.exit(1);
+  }
+
+  console.log(`[dtw] Looking up certificate-transparency records for *.${domain}...`);
+  const hosts = await discoverSubdomains(domain);
+  console.log(`\n[dtw] Found ${hosts.length} candidate subdomain(s):`);
+  for (const host of hosts) console.log(`  ${host}`);
+  console.log(
+    `\n[dtw] These are candidates only — review and add the ones you want crawled to sites/${domain}/config.json (seeds + allowedSubdomains).`,
+  );
+}
+
 async function main() {
   if (!command || !(commands as readonly string[]).includes(command)) {
     printUsage();
@@ -68,6 +84,9 @@ async function main() {
   switch (command) {
     case "crawl":
       await cmdCrawl(args);
+      break;
+    case "discover-subdomains":
+      await cmdDiscoverSubdomains(args);
       break;
     default:
       console.log(

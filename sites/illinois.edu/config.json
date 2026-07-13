@@ -1,8 +1,16 @@
 {
   "domain": "illinois.edu",
-  "seeds": ["https://illinois.edu/"],
-  "allowedSubdomains": ["illinois.edu"],
-  "candidateSubdomains": [],
+  "seeds": [
+    "https://illinois.edu/",
+    "https://autonomy.illinois.edu/",
+    "https://fightingillini.com/"
+  ],
+  "allowedSubdomains": ["illinois.edu", "fightingillini.com"],
+  "candidateSubdomains": [
+    "autonomy.illinois.edu (robotics content, not linked from crawled homepage pages — added manually per product brief)",
+    "www.athletics.illinois.edu (crt.sh showed a past cert, but the host no longer resolves — dead)",
+    "fightingillini.com (the real Illinois athletics site; a separate apex domain, not an illinois.edu subdomain — confirms Sports content can live entirely outside the root domain, not just on a subdomain)"
+  ],
   "rateLimit": {
     "requestsPerSecond": 1,
     "concurrency": 2
