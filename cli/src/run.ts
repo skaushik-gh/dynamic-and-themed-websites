@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { prisma } from "@dtw/db";
-import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT } from "@dtw/crawler";
+import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT, type SiteConfig, type ViewDefinition } from "@dtw/crawler";
+import { prefilterPagesForView } from "@dtw/pipeline";
 
 // Pipeline/DB modules read API keys lazily (never at import time), so
 // loading .env here — after imports but before command dispatch in
@@ -35,6 +36,17 @@ function parseArgs(args: string[]): Record<string, string> {
 
 function printUsage() {
   console.log(`Usage: dtw <command> [options]\n\nCommands:\n  ${commands.join("\n  ")}`);
+}
+
+function resolveView(config: SiteConfig, viewArg: string): ViewDefinition {
+  const needle = viewArg.toLowerCase();
+  const match = config.views.find((v) => v.slug.toLowerCase() === needle || v.name.toLowerCase() === needle);
+  if (!match) {
+    const known = config.views.map((v) => v.slug).join(", ");
+    console.error(`Unknown view "${viewArg}". Known views: ${known}`);
+    process.exit(1);
+  }
+  return match;
 }
 
 async function cmdCrawl(args: Record<string, string>) {
@@ -83,6 +95,42 @@ async function cmdDiscoverSubdomains(args: Record<string, string>) {
   );
 }
 
+async function cmdPrefilter(args: Record<string, string>) {
+  const domain = args.site;
+  const viewArg = args.view;
+  if (!domain || !viewArg) {
+    console.error("Usage: dtw prefilter --site=<domain> --view=<slug-or-name>");
+    process.exit(1);
+  }
+
+  const config = await loadSiteConfig(domain);
+  const view = resolveView(config, viewArg);
+  const site = await prisma.site.upsert({
+    where: { domain },
+    create: { domain, configPath: `sites/${domain}/config.json` },
+    update: {},
+  });
+  await prisma.view.upsert({
+    where: { siteId_slug: { siteId: site.id, slug: view.slug } },
+    create: { siteId: site.id, name: view.name, slug: view.slug },
+    update: { name: view.name },
+  });
+
+  console.log(`[dtw] Prefiltering "${view.name}" (site: ${domain})...`);
+  const result = await prefilterPagesForView(site.id, view);
+
+  console.log(`\n[dtw] Prefilter complete:`);
+  console.log(`  Total pages in site:      ${result.totalPages}`);
+  console.log(`  Embeddings computed now:  ${result.embeddingsComputed}`);
+  console.log(`  Shortlisted candidates:   ${result.candidates.length}`);
+  console.log(`\n  Top candidates:`);
+  for (const c of result.candidates.slice(0, 20)) {
+    console.log(
+      `    [${c.combinedScore.toFixed(3)}] (embed ${c.embeddingScore.toFixed(3)}, kw ${c.keywordScore}) ${c.title ?? "(untitled)"} -> ${c.url}`,
+    );
+  }
+}
+
 async function main() {
   if (!command || !(commands as readonly string[]).includes(command)) {
     printUsage();
@@ -97,6 +145,9 @@ async function main() {
       break;
     case "discover-subdomains":
       await cmdDiscoverSubdomains(args);
+      break;
+    case "prefilter":
+      await cmdPrefilter(args);
       break;
     default:
       console.log(
