@@ -233,6 +233,87 @@ async function cmdPublish(args: Record<string, string>) {
   }
 }
 
+async function cmdRun(args: Record<string, string>) {
+  const domain = args.site;
+  const viewsArg = args.views;
+  if (!domain || !viewsArg) {
+    console.error("Usage: dtw run --site=<domain> --views=<comma,separated,views>");
+    process.exit(1);
+  }
+
+  const runStart = Date.now();
+  const config = await loadSiteConfig(domain);
+  const views = viewsArg
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean)
+    .map((v) => resolveView(config, v));
+
+  const site = await getOrCreateSite(domain);
+
+  console.log(`[dtw] === run: ${domain} (views: ${views.map((v) => v.name).join(", ")}) ===`);
+
+  console.log(`\n[dtw] Crawling ${domain}...`);
+  const maxPages = args["max-pages"] ? Number(args["max-pages"]) : undefined;
+  const maxDepth = args["max-depth"] ? Number(args["max-depth"]) : undefined;
+  const crawlStats = await crawlSite(site.id, config, { maxPages, maxDepth });
+  console.log(
+    `  ${crawlStats.pagesCrawled} pages crawled in ${(crawlStats.durationMs / 1000).toFixed(1)}s (${crawlStats.pagesRenderedWithPlaywright} via Playwright)`,
+  );
+
+  const perView: {
+    name: string;
+    slug: string;
+    embeddingsComputed: number;
+    classified: number;
+    skippedUnchanged: number;
+    relevant: number;
+    generated: number;
+    qaWarnings: number;
+    published: number;
+    heldBack: number;
+  }[] = [];
+
+  for (const view of views) {
+    console.log(`\n[dtw] --- ${view.name} ---`);
+    const viewRow = await getOrCreateView(site.id, view);
+
+    const prefiltered = await prefilterPagesForView(site.id, view);
+    console.log(`  Prefilter: ${prefiltered.candidates.length} candidates (${prefiltered.embeddingsComputed} embeddings computed)`);
+
+    const classifyResult = await classifyPagesForView(viewRow, prefiltered.candidates);
+    console.log(
+      `  Classify: ${classifyResult.relevant} relevant, ${classifyResult.classified} newly classified, ${classifyResult.skippedUnchanged} unchanged/skipped`,
+    );
+
+    const genResult = await generateHubPages(viewRow);
+    console.log(`  Generate: ${genResult.pagesGenerated} hub pages (${genResult.qaWarnings.length} QA warnings)`);
+
+    const pubResult = await publishHubPages(viewRow.id);
+    console.log(`  Publish: ${pubResult.published.length} published, ${pubResult.heldBack.length} held back`);
+
+    perView.push({
+      name: view.name,
+      slug: view.slug,
+      embeddingsComputed: prefiltered.embeddingsComputed,
+      classified: classifyResult.classified,
+      skippedUnchanged: classifyResult.skippedUnchanged,
+      relevant: classifyResult.relevant,
+      generated: genResult.pagesGenerated,
+      qaWarnings: genResult.qaWarnings.length,
+      published: pubResult.published.length,
+      heldBack: pubResult.heldBack.length,
+    });
+  }
+
+  const totalDuration = ((Date.now() - runStart) / 1000).toFixed(1);
+  console.log(`\n[dtw] === run complete in ${totalDuration}s ===`);
+  console.log(`  Pages crawled: ${crawlStats.pagesCrawled}`);
+  for (const v of perView) {
+    console.log(`  /${domain}/${v.slug}: ${v.relevant} relevant -> ${v.generated} generated -> ${v.published} published`);
+  }
+}
+
 async function main() {
   if (!command || !(commands as readonly string[]).includes(command)) {
     printUsage();
@@ -259,6 +340,9 @@ async function main() {
       break;
     case "publish":
       await cmdPublish(args);
+      break;
+    case "run":
+      await cmdRun(args);
       break;
     default:
       console.log(
