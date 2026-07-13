@@ -2,7 +2,7 @@
 import path from "node:path";
 import { prisma } from "@dtw/db";
 import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT, type SiteConfig, type ViewDefinition } from "@dtw/crawler";
-import { prefilterPagesForView } from "@dtw/pipeline";
+import { classifyPagesForView, prefilterPagesForView } from "@dtw/pipeline";
 
 // Pipeline/DB modules read API keys lazily (never at import time), so
 // loading .env here — after imports but before command dispatch in
@@ -47,6 +47,22 @@ function resolveView(config: SiteConfig, viewArg: string): ViewDefinition {
     process.exit(1);
   }
   return match;
+}
+
+async function getOrCreateSite(domain: string) {
+  return prisma.site.upsert({
+    where: { domain },
+    create: { domain, configPath: `sites/${domain}/config.json` },
+    update: {},
+  });
+}
+
+async function getOrCreateView(siteId: string, view: ViewDefinition) {
+  return prisma.view.upsert({
+    where: { siteId_slug: { siteId, slug: view.slug } },
+    create: { siteId, name: view.name, slug: view.slug },
+    update: { name: view.name },
+  });
 }
 
 async function cmdCrawl(args: Record<string, string>) {
@@ -105,16 +121,8 @@ async function cmdPrefilter(args: Record<string, string>) {
 
   const config = await loadSiteConfig(domain);
   const view = resolveView(config, viewArg);
-  const site = await prisma.site.upsert({
-    where: { domain },
-    create: { domain, configPath: `sites/${domain}/config.json` },
-    update: {},
-  });
-  await prisma.view.upsert({
-    where: { siteId_slug: { siteId: site.id, slug: view.slug } },
-    create: { siteId: site.id, name: view.name, slug: view.slug },
-    update: { name: view.name },
-  });
+  const site = await getOrCreateSite(domain);
+  await getOrCreateView(site.id, view);
 
   console.log(`[dtw] Prefiltering "${view.name}" (site: ${domain})...`);
   const result = await prefilterPagesForView(site.id, view);
@@ -128,6 +136,45 @@ async function cmdPrefilter(args: Record<string, string>) {
     console.log(
       `    [${c.combinedScore.toFixed(3)}] (embed ${c.embeddingScore.toFixed(3)}, kw ${c.keywordScore}) ${c.title ?? "(untitled)"} -> ${c.url}`,
     );
+  }
+}
+
+async function cmdClassify(args: Record<string, string>) {
+  const domain = args.site;
+  const viewArg = args.view;
+  if (!domain || !viewArg) {
+    console.error("Usage: dtw classify --site=<domain> --view=<slug-or-name>");
+    process.exit(1);
+  }
+
+  const config = await loadSiteConfig(domain);
+  const view = resolveView(config, viewArg);
+  const site = await getOrCreateSite(domain);
+  const viewRow = await getOrCreateView(site.id, view);
+
+  console.log(`[dtw] Prefiltering "${view.name}" before classification...`);
+  const prefiltered = await prefilterPagesForView(site.id, view);
+  console.log(`  Shortlisted ${prefiltered.candidates.length} of ${prefiltered.totalPages} pages.`);
+
+  console.log(`\n[dtw] Classifying "${view.name}" via Claude...`);
+  const result = await classifyPagesForView(viewRow, prefiltered.candidates);
+
+  console.log("\n[dtw] Classification complete:");
+  console.log(`  Candidates considered:   ${result.totalCandidates}`);
+  console.log(`  Skipped (unchanged):     ${result.skippedUnchanged}`);
+  console.log(`  Newly classified:        ${result.classified}`);
+  console.log(`  Relevant pages (total):  ${result.relevant}`);
+
+  const topRelevant = await prisma.pageViewRelevance.findMany({
+    where: { viewId: viewRow.id, score: { gt: 0 } },
+    orderBy: { score: "desc" },
+    take: 20,
+    include: { page: { select: { title: true, url: true } } },
+  });
+  console.log(`\n  Top relevant pages:`);
+  for (const r of topRelevant) {
+    console.log(`    [${r.score.toFixed(2)}] (${r.category}) ${r.page.title ?? "(untitled)"} -> ${r.page.url}`);
+    console.log(`      "${r.excerpt}"`);
   }
 }
 
@@ -148,6 +195,9 @@ async function main() {
       break;
     case "prefilter":
       await cmdPrefilter(args);
+      break;
+    case "classify":
+      await cmdClassify(args);
       break;
     default:
       console.log(
