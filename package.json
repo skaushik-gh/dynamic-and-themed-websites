@@ -1,0 +1,21 @@
+{
+  "name": "dynamic-and-themed-websites",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "cli"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "db:generate": "npm run generate --workspace=@dtw/db",
+    "db:push": "npm run push --workspace=@dtw/db",
+    "db:studio": "npm run studio --workspace=@dtw/db",
+    "web:dev": "npm run dev --workspace=@dtw/web",
+    "run": "npm run start --workspace=@dtw/cli --"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Site {
+  id         String   @id @default(cuid())
+  domain     String   @unique
+  configPath String
+  createdAt  DateTime @default(now())
+
+  pages Page[]
+  views View[]
+}
+
+model Page {
+  id           String   @id @default(cuid())
+  siteId       String
+  url          String   @unique
+  subdomain    String
+  path         String
+  title        String?
+  httpStatus   Int?
+  contentHash  String?
+  renderedWith String? // "http" | "playwright"
+  crawledAt    DateTime @default(now())
+
+  site       Site               @relation(fields: [siteId], references: [id])
+  content    PageContent?
+  embedding  PageEmbedding?
+  links      Link[]             @relation("SourcePage")
+  relevance  PageViewRelevance[]
+
+  @@index([siteId])
+  @@index([subdomain])
+}
+
+model PageContent {
+  pageId   String @id
+  mainText String
+  headings Json
+  metaTags Json
+
+  page Page @relation(fields: [pageId], references: [id], onDelete: Cascade)
+}
+
+model PageEmbedding {
+  pageId String @id
+  vector Json
+  model  String
+
+  page Page @relation(fields: [pageId], references: [id], onDelete: Cascade)
+}
+
+model Link {
+  id           String  @id @default(cuid())
+  sourcePageId String
+  targetUrl    String
+  anchorText   String?
+  inScope      Boolean @default(true) // false = candidate out-of-scope subdomain link
+
+  sourcePage Page @relation("SourcePage", fields: [sourcePageId], references: [id], onDelete: Cascade)
+
+  @@index([sourcePageId])
+  @@index([targetUrl])
+}
+
+model View {
+  id        String   @id @default(cuid())
+  siteId    String
+  name      String
+  slug      String
+  status    String   @default("pending") // pending | classified | generated | published
+  createdAt DateTime @default(now())
+
+  site      Site                @relation(fields: [siteId], references: [id])
+  relevance PageViewRelevance[]
+  hubPages  HubPage[]
+
+  @@unique([siteId, slug])
+}
+
+model PageViewRelevance {
+  id                           String   @id @default(cuid())
+  pageId                       String
+  viewId                       String
+  score                        Float
+  category                     String
+  excerpt                      String
+  contentHashAtClassification  String
+  classifiedAt                 DateTime @default(now())
+
+  page Page @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  view View @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@unique([pageId, viewId])
+  @@index([viewId])
+}
+
+model HubPage {
+  id              String   @id @default(cuid())
+  viewId          String
+  slug            String // "" for the view landing page, else category slug
+  title           String
+  metaDescription String
+  bodyMdx         String
+  status          String   @default("draft") // draft | published
+  generatedAt     DateTime @default(now())
+
+  view View @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@unique([viewId, slug])
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@dtw/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "dtw": "src/run.ts"
+  },
+  "scripts": {
+    "start": "tsx src/run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dtw/db": "*",
+    "@dtw/crawler": "*",
+    "@dtw/pipeline": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0"
+  }
+}

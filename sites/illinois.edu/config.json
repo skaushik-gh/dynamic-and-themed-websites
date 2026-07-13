@@ -1,0 +1,17 @@
+{
+  "domain": "illinois.edu",
+  "seeds": ["https://illinois.edu/"],
+  "allowedSubdomains": ["illinois.edu"],
+  "candidateSubdomains": [],
+  "rateLimit": {
+    "requestsPerSecond": 1,
+    "concurrency": 2
+  },
+  "userAgent": "DynamicThemedWebsitesBot/0.1 (research prototype; contact: sudhir.kaushik@gmail.com)",
+  "maxDepth": 4,
+  "maxPages": 2000,
+  "views": [
+    { "name": "Robotics", "slug": "robotics", "synonyms": ["robot", "autonomy", "autonomous systems", "AI robotics"] },
+    { "name": "Sports", "slug": "sports", "synonyms": ["athletics", "fighting illini", "varsity"] }
+  ]
+}
