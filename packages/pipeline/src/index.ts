@@ -7,3 +7,5 @@ export { generateHubPages } from "./generate.js";
 export type { GenerateResult } from "./generate.js";
 export { checkHubPageQuality } from "./qa.js";
 export type { QAResult } from "./qa.js";
+export { publishHubPages } from "./publish.js";
+export type { PublishResult } from "./publish.js";

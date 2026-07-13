@@ -2,7 +2,7 @@
 import path from "node:path";
 import { prisma } from "@dtw/db";
 import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT, type SiteConfig, type ViewDefinition } from "@dtw/crawler";
-import { classifyPagesForView, generateHubPages, prefilterPagesForView } from "@dtw/pipeline";
+import { classifyPagesForView, generateHubPages, prefilterPagesForView, publishHubPages } from "@dtw/pipeline";
 
 // Pipeline/DB modules read API keys lazily (never at import time), so
 // loading .env here — after imports but before command dispatch in
@@ -212,6 +212,27 @@ async function cmdGenerate(args: Record<string, string>) {
   }
 }
 
+async function cmdPublish(args: Record<string, string>) {
+  const domain = args.site;
+  const viewArg = args.view;
+  if (!domain || !viewArg) {
+    console.error("Usage: dtw publish --site=<domain> --view=<slug-or-name>");
+    process.exit(1);
+  }
+
+  const config = await loadSiteConfig(domain);
+  const view = resolveView(config, viewArg);
+  const site = await getOrCreateSite(domain);
+  const viewRow = await getOrCreateView(site.id, view);
+
+  const result = await publishHubPages(viewRow.id);
+  console.log(`[dtw] Published ${result.published.length} page(s): ${result.published.join(", ") || "(none)"}`);
+  if (result.heldBack.length > 0) {
+    console.log(`[dtw] Held back ${result.heldBack.length} page(s) (failed QA):`);
+    for (const h of result.heldBack) console.log(`    [${h.slug}] ${h.issues.join("; ")}`);
+  }
+}
+
 async function main() {
   if (!command || !(commands as readonly string[]).includes(command)) {
     printUsage();
@@ -235,6 +256,9 @@ async function main() {
       break;
     case "generate":
       await cmdGenerate(args);
+      break;
+    case "publish":
+      await cmdPublish(args);
       break;
     default:
       console.log(
