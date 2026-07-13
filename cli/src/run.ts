@@ -2,7 +2,7 @@
 import path from "node:path";
 import { prisma } from "@dtw/db";
 import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT, type SiteConfig, type ViewDefinition } from "@dtw/crawler";
-import { classifyPagesForView, prefilterPagesForView } from "@dtw/pipeline";
+import { classifyPagesForView, generateHubPages, prefilterPagesForView } from "@dtw/pipeline";
 
 // Pipeline/DB modules read API keys lazily (never at import time), so
 // loading .env here — after imports but before command dispatch in
@@ -178,6 +178,40 @@ async function cmdClassify(args: Record<string, string>) {
   }
 }
 
+async function cmdGenerate(args: Record<string, string>) {
+  const domain = args.site;
+  const viewArg = args.view;
+  if (!domain || !viewArg) {
+    console.error("Usage: dtw generate --site=<domain> --view=<slug-or-name>");
+    process.exit(1);
+  }
+
+  const config = await loadSiteConfig(domain);
+  const view = resolveView(config, viewArg);
+  const site = await getOrCreateSite(domain);
+  const viewRow = await getOrCreateView(site.id, view);
+
+  console.log(`[dtw] Generating hub pages for "${view.name}"...`);
+  const result = await generateHubPages(viewRow);
+
+  console.log("\n[dtw] Generation complete:");
+  console.log(`  Pages generated: ${result.pagesGenerated} (status: draft)`);
+  if (result.qaWarnings.length > 0) {
+    console.log(`  QA warnings:`);
+    for (const w of result.qaWarnings) {
+      console.log(`    [${w.slug || "(landing)"}] ${w.issues.join("; ")}`);
+    }
+  } else {
+    console.log(`  QA: all pages passed (word count, title, meta description).`);
+  }
+
+  const hubPages = await prisma.hubPage.findMany({ where: { viewId: viewRow.id }, orderBy: { slug: "asc" } });
+  console.log(`\n  Generated pages:`);
+  for (const hp of hubPages) {
+    console.log(`    /${view.slug}${hp.slug ? `/${hp.slug}` : ""} — "${hp.title}" (${hp.bodyMdx.split(/\s+/).length} words)`);
+  }
+}
+
 async function main() {
   if (!command || !(commands as readonly string[]).includes(command)) {
     printUsage();
@@ -198,6 +232,9 @@ async function main() {
       break;
     case "classify":
       await cmdClassify(args);
+      break;
+    case "generate":
+      await cmdGenerate(args);
       break;
     default:
       console.log(
