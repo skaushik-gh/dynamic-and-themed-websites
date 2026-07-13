@@ -1,6 +1,16 @@
 #!/usr/bin/env node
+import path from "node:path";
 import { prisma } from "@dtw/db";
-import { crawlSite, discoverSubdomains, loadSiteConfig } from "@dtw/crawler";
+import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT } from "@dtw/crawler";
+
+// Pipeline/DB modules read API keys lazily (never at import time), so
+// loading .env here — after imports but before command dispatch in
+// main() — is safe regardless of ES module import ordering.
+try {
+  process.loadEnvFile(path.join(REPO_ROOT, ".env"));
+} catch {
+  // No local .env (e.g. env vars supplied externally) — not fatal.
+}
 
 const [, , command, ...rest] = process.argv;
 
