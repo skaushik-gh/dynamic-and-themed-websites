@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { prisma } from "@dtw/db";
 import SiteHeader from "../../../components/SiteHeader";
 import Footer from "../../../components/Footer";
 import { getPublishedCategoryPages } from "../../../lib/data";
+import { hashHue } from "../../../lib/color";
 
 interface Props {
   children: ReactNode;
@@ -22,9 +23,10 @@ export default async function ViewLayout({ children, params }: Props) {
   if (!viewRow) notFound();
 
   const categoryPages = await getPublishedCategoryPages(viewRow.id);
+  const accentStyle = { "--accent-hue": hashHue(viewRow.slug) } as CSSProperties;
 
   return (
-    <>
+    <div className="accent-scope" style={accentStyle}>
       <SiteHeader
         siteDomain={site}
         viewName={viewRow.name}
@@ -34,6 +36,6 @@ export default async function ViewLayout({ children, params }: Props) {
       />
       <div className="container">{children}</div>
       <Footer siteDomain={site} />
-    </>
+    </div>
   );
 }

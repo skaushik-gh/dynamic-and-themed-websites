@@ -6,10 +6,28 @@ export default async function HomePage() {
     include: { site: true },
   });
 
+  const sites = await prisma.site.findMany({
+    where: { searchQueries: { some: {} } },
+  });
+
   return (
     <main className="container">
       <h1>Dynamic &amp; Themed Websites</h1>
-      <p>Published microsites:</p>
+
+      {sites.length > 0 && (
+        <>
+          <p>Live, analytics-driven homepages:</p>
+          <ul className="home-list">
+            {sites.map((s) => (
+              <li key={s.id}>
+                <a href={`/${s.domain}`}>{s.domain} — dynamic homepage</a>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      <p style={{ marginTop: "2rem" }}>Published topic microsites:</p>
       <ul className="home-list">
         {views.map((v) => (
           <li key={v.id}>

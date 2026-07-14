@@ -18,6 +18,8 @@ const DEFAULT_RETRY_DELAY_MS = 5_000;
 // vocabulary is expected; this is the actual safety net).
 const OVERLAP_THRESHOLD = 0.5;
 
+const RESERVED_SLUGS = new Set(["directory", "sitemap", "sitemap.xml", "robots.txt", "api"]);
+
 let cachedClient: Anthropic | null = null;
 function getClient(): Anthropic {
   if (!cachedClient) {
@@ -178,6 +180,20 @@ export async function discoverAndPersistViews(siteId: string, period: string): P
         queries: cluster.queries.map((q) => q.term),
         volume: cluster.volume,
         reason: `slug "${named.slug}" already exists (view "${existingSlug.name}")`,
+      });
+      continue;
+    }
+
+    // The web app has its own static routes at /[site]/directory (and
+    // reserves a few more for future site-level pages) — an LLM-named
+    // view can't be allowed to claim one, since Next.js resolves a
+    // literal path segment before a dynamic [view] segment and would
+    // permanently shadow the view at that URL.
+    if (RESERVED_SLUGS.has(named.slug)) {
+      suppressed.push({
+        queries: cluster.queries.map((q) => q.term),
+        volume: cluster.volume,
+        reason: `slug "${named.slug}" is reserved for a site-level page`,
       });
       continue;
     }

@@ -1,11 +1,16 @@
 :root {
+  /* Default hue (~14, a red-orange) — each microsite overrides --accent-hue
+     inline (see [site]/[view]/layout.tsx) so every view gets its own
+     distinct, deterministic accent color while sharing the same
+     saturation/lightness formula and rest of the design system. */
+  --accent-hue: 14;
   --bg: #fbfaf8;
   --surface: #ffffff;
   --border: #e5e1da;
   --text: #201d18;
   --text-muted: #635c4f;
-  --accent: #b3492b;
-  --accent-soft: #f3e6de;
+  --accent: hsl(var(--accent-hue) 60% 42%);
+  --accent-soft: hsl(var(--accent-hue) 55% 90%);
   --radius: 10px;
   --container: 960px;
   color-scheme: light;
@@ -18,9 +23,26 @@
     --border: #382f24;
     --text: #f2ede4;
     --text-muted: #b3a790;
-    --accent: #e08a63;
-    --accent-soft: #3a2a20;
+    --accent: hsl(var(--accent-hue) 65% 68%);
+    --accent-soft: hsl(var(--accent-hue) 40% 20%);
     color-scheme: dark;
+  }
+}
+
+/* CSS custom properties inherit as their already-computed value from
+   wherever they're declared — overriding --accent-hue alone on a
+   descendant does NOT recompute --accent, since --accent is only
+   declared at :root. Per-view pages set --accent-hue *and* apply this
+   class on the same element, so --accent/--accent-soft get recomputed
+   from that element's own --accent-hue and cascade fresh from there. */
+.accent-scope {
+  --accent: hsl(var(--accent-hue) 60% 42%);
+  --accent-soft: hsl(var(--accent-hue) 55% 90%);
+}
+@media (prefers-color-scheme: dark) {
+  .accent-scope {
+    --accent: hsl(var(--accent-hue) 65% 68%);
+    --accent-soft: hsl(var(--accent-hue) 40% 20%);
   }
 }
 
@@ -211,6 +233,127 @@ h3 {
   padding: 1.5rem;
   font-size: 0.85rem;
   color: var(--text-muted);
+}
+
+/* Dynamic analytics homepage / directory */
+.live-header {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.live-header-inner {
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: 1rem 1.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.live-badge {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+  margin-left: 0.6rem;
+}
+.period-toggle {
+  display: flex;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+.period-toggle a {
+  color: var(--text-muted);
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+.period-toggle a.active {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: transparent;
+  font-weight: 600;
+}
+.period-toggle a:hover {
+  text-decoration: none;
+}
+
+.trend-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.trend-list li {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.88rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.trend-count {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+
+.ranked-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.ranked-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.ranked-list .rank {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+  width: 1.6rem;
+  flex-shrink: 0;
+}
+.ranked-list a {
+  color: var(--text);
+  font-weight: 500;
+  flex: 1;
+}
+.ranked-list .pageviews {
+  color: var(--accent);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.ranked-list .source {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.category-block {
+  margin: 2rem 0 0;
+}
+.category-block h3 {
+  font-size: 1rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin: 0 0 0.5rem;
 }
 
 /* Home page */
