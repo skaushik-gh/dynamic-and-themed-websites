@@ -13,8 +13,10 @@ model Site {
   configPath String
   createdAt  DateTime @default(now())
 
-  pages Page[]
-  views View[]
+  pages          Page[]
+  views          View[]
+  searchQueries  AnalyticsSearchQuery[]
+  pageMetrics    AnalyticsPageMetric[]
 }
 
 model Page {
@@ -74,14 +76,61 @@ model View {
   siteId    String
   name      String
   slug      String
-  status    String   @default("pending") // pending | classified | generated | published
+  status    String   @default("pending") // proposed | pending | classified | generated | published
+  source    String   @default("manual") // "manual" | "analytics"
+  synonyms  Json? // flat string[] — opaque, view-owned, same rationale as PageContent.metaTags
+  evidenceSummary Json? // display cache only for discovery evidence (top queries/volume); non-authoritative
   createdAt DateTime @default(now())
 
-  site      Site                @relation(fields: [siteId], references: [id])
+  site      Site                    @relation(fields: [siteId], references: [id])
   relevance PageViewRelevance[]
   hubPages  HubPage[]
+  evidence  ViewDiscoveryEvidence[]
 
   @@unique([siteId, slug])
+}
+
+model AnalyticsSearchQuery {
+  id         String   @id @default(cuid())
+  siteId     String
+  period     String // e.g. "period-1" — an opaque label, not parsed
+  term       String
+  count      Int
+  capturedAt DateTime @default(now())
+
+  site     Site                    @relation(fields: [siteId], references: [id])
+  evidence ViewDiscoveryEvidence[]
+
+  @@unique([siteId, period, term])
+  @@index([siteId, period])
+}
+
+model AnalyticsPageMetric {
+  id         String   @id @default(cuid())
+  siteId     String
+  period     String
+  url        String // soft link by string, not a Page FK — same precedent as Link.targetUrl,
+  // since an analytics hit can reference a URL not (yet) crawled
+  pageviews  Int
+  entrances  Int
+  capturedAt DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@unique([siteId, period, url])
+  @@index([siteId, period])
+}
+
+model ViewDiscoveryEvidence {
+  id      String @id @default(cuid())
+  viewId  String
+  queryId String
+
+  view  View                 @relation(fields: [viewId], references: [id], onDelete: Cascade)
+  query AnalyticsSearchQuery @relation(fields: [queryId], references: [id], onDelete: Cascade)
+
+  @@unique([viewId, queryId])
+  @@index([viewId])
 }
 
 model PageViewRelevance {

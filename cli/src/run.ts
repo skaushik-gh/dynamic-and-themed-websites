@@ -3,6 +3,7 @@ import path from "node:path";
 import { prisma } from "@dtw/db";
 import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT, type SiteConfig, type ViewDefinition } from "@dtw/crawler";
 import { classifyPagesForView, generateHubPages, prefilterPagesForView, publishHubPages } from "@dtw/pipeline";
+import { generateSyntheticAnalytics } from "@dtw/analytics";
 
 // Pipeline/DB modules read API keys lazily (never at import time), so
 // loading .env here — after imports but before command dispatch in
@@ -23,6 +24,7 @@ const commands = [
   "generate",
   "publish",
   "run",
+  "generate-analytics",
 ] as const;
 
 function parseArgs(args: string[]): Record<string, string> {
@@ -60,9 +62,26 @@ async function getOrCreateSite(domain: string) {
 async function getOrCreateView(siteId: string, view: ViewDefinition) {
   return prisma.view.upsert({
     where: { siteId_slug: { siteId, slug: view.slug } },
-    create: { siteId, name: view.name, slug: view.slug },
+    create: { siteId, name: view.name, slug: view.slug, synonyms: view.synonyms ?? undefined },
     update: { name: view.name },
   });
+}
+
+// classifyPagesForView's ViewSpec wants synonyms as string[] | undefined;
+// Prisma's generated View type has synonyms as JsonValue (from the Json?
+// column), which can't structurally satisfy that without narrowing.
+function toViewSpec(v: { id: string; name: string; slug: string; synonyms: unknown }): {
+  id: string;
+  name: string;
+  slug: string;
+  synonyms?: string[];
+} {
+  return {
+    id: v.id,
+    name: v.name,
+    slug: v.slug,
+    synonyms: Array.isArray(v.synonyms) ? (v.synonyms as string[]) : undefined,
+  };
 }
 
 async function cmdCrawl(args: Record<string, string>) {
@@ -157,7 +176,7 @@ async function cmdClassify(args: Record<string, string>) {
   console.log(`  Shortlisted ${prefiltered.candidates.length} of ${prefiltered.totalPages} pages.`);
 
   console.log(`\n[dtw] Classifying "${view.name}" via Claude...`);
-  const result = await classifyPagesForView(viewRow, prefiltered.candidates);
+  const result = await classifyPagesForView(toViewSpec(viewRow), prefiltered.candidates);
 
   console.log("\n[dtw] Classification complete:");
   console.log(`  Candidates considered:   ${result.totalCandidates}`);
@@ -233,6 +252,28 @@ async function cmdPublish(args: Record<string, string>) {
   }
 }
 
+async function cmdGenerateAnalytics(args: Record<string, string>) {
+  const domain = args.site;
+  const period = args.period;
+  if (!domain || !period) {
+    console.error("Usage: dtw generate-analytics --site=<domain> --period=<label>");
+    process.exit(1);
+  }
+
+  const site = await getOrCreateSite(domain);
+
+  console.log(`[dtw] Generating synthetic analytics for ${domain} (period: ${period})...`);
+  const result = await generateSyntheticAnalytics(site.id, period);
+
+  console.log("\n[dtw] Synthetic analytics generated:");
+  console.log(`  Search queries:  ${result.queriesCreated}`);
+  console.log(`  Page metrics:    ${result.pageMetricsCreated}`);
+  console.log(`  Topic volumes (sum of query counts):`);
+  for (const [topic, volume] of Object.entries(result.topicVolumes)) {
+    console.log(`    ${topic}: ${volume}`);
+  }
+}
+
 async function cmdRun(args: Record<string, string>) {
   const domain = args.site;
   const viewsArg = args.views;
@@ -281,7 +322,7 @@ async function cmdRun(args: Record<string, string>) {
     const prefiltered = await prefilterPagesForView(site.id, view);
     console.log(`  Prefilter: ${prefiltered.candidates.length} candidates (${prefiltered.embeddingsComputed} embeddings computed)`);
 
-    const classifyResult = await classifyPagesForView(viewRow, prefiltered.candidates);
+    const classifyResult = await classifyPagesForView(toViewSpec(viewRow), prefiltered.candidates);
     console.log(
       `  Classify: ${classifyResult.relevant} relevant, ${classifyResult.classified} newly classified, ${classifyResult.skippedUnchanged} unchanged/skipped`,
     );
@@ -343,6 +384,9 @@ async function main() {
       break;
     case "run":
       await cmdRun(args);
+      break;
+    case "generate-analytics":
+      await cmdGenerateAnalytics(args);
       break;
     default:
       console.log(

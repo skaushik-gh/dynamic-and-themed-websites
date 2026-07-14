@@ -13,7 +13,8 @@
   "dependencies": {
     "@dtw/db": "*",
     "@dtw/crawler": "*",
-    "@dtw/pipeline": "*"
+    "@dtw/pipeline": "*",
+    "@dtw/analytics": "*"
   },
   "devDependencies": {
     "tsx": "^4.19.0",
