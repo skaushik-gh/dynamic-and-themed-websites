@@ -5,6 +5,7 @@ import { crawlSite, discoverSubdomains, loadSiteConfig, REPO_ROOT, type SiteConf
 import { classifyPagesForView, generateHubPages, prefilterPagesForView, publishHubPages } from "@dtw/pipeline";
 import {
   clusterQueries,
+  discoverAndPersistViews,
   filterSignificantClusters,
   generateSyntheticAnalytics,
   matchQueriesToPages,
@@ -290,36 +291,49 @@ async function cmdDiscoverViews(args: Record<string, string>) {
   const domain = args.site;
   const period = args.period;
   if (!domain || !period) {
-    console.error("Usage: dtw discover-views --site=<domain> --period=<label> --dry-run");
-    process.exit(1);
-  }
-  if (args["dry-run"] === undefined) {
-    console.error(
-      "Only --dry-run is implemented so far (clustering only, no LLM naming/persistence yet — see plan milestone M10).",
-    );
+    console.error("Usage: dtw discover-views --site=<domain> --period=<label> [--dry-run]");
     process.exit(1);
   }
 
   const site = await getOrCreateSite(domain);
 
-  console.log(`[dtw] Matching analytics queries to crawled pages for ${domain} (period: ${period})...`);
-  const { matched, unmatchedTerms } = await matchQueriesToPages(site.id, period);
-  console.log(`  Matched: ${matched.length}, unmatched: ${unmatchedTerms.length}`);
-  if (unmatchedTerms.length > 0) {
-    console.log(`  Unmatched terms: ${unmatchedTerms.join(", ")}`);
+  if (args["dry-run"] !== undefined) {
+    console.log(`[dtw] (dry-run) Matching analytics queries to crawled pages for ${domain} (period: ${period})...`);
+    const { matched, unmatchedTerms } = await matchQueriesToPages(site.id, period);
+    console.log(`  Matched: ${matched.length}, unmatched: ${unmatchedTerms.length}`);
+    if (unmatchedTerms.length > 0) {
+      console.log(`  Unmatched terms: ${unmatchedTerms.join(", ")}`);
+    }
+
+    const clusters = clusterQueries(matched).sort((a, b) => b.volume - a.volume);
+    const significant = filterSignificantClusters(clusters);
+
+    console.log(
+      `\n[dtw] Formed ${clusters.length} cluster(s); ${significant.length} meet the volume threshold (${MIN_CLUSTER_VOLUME}):\n`,
+    );
+    for (const c of clusters) {
+      const passed = c.volume >= MIN_CLUSTER_VOLUME;
+      console.log(`  [${passed ? "PASS" : "below threshold"}] volume=${c.volume}, matched pages=${c.matchedPageIds.length}`);
+      for (const q of c.queries) console.log(`      "${q.term}" (${q.count})`);
+      console.log("");
+    }
+    console.log("[dtw] Dry run — no views were created.");
+    return;
   }
 
-  const clusters = clusterQueries(matched).sort((a, b) => b.volume - a.volume);
-  const significant = filterSignificantClusters(clusters);
+  console.log(`[dtw] Discovering views for ${domain} (period: ${period})...`);
+  const result = await discoverAndPersistViews(site.id, period);
 
-  console.log(
-    `\n[dtw] Formed ${clusters.length} cluster(s); ${significant.length} meet the volume threshold (${MIN_CLUSTER_VOLUME}):\n`,
-  );
-  for (const c of clusters) {
-    const passed = c.volume >= MIN_CLUSTER_VOLUME;
-    console.log(`  [${passed ? "PASS" : "below threshold"}] volume=${c.volume}, matched pages=${c.matchedPageIds.length}`);
-    for (const q of c.queries) console.log(`      "${q.term}" (${q.count})`);
-    console.log("");
+  console.log(`\n[dtw] Proposed ${result.proposed.length} new view(s):`);
+  for (const p of result.proposed) {
+    console.log(`  "${p.name}" (${p.slug}) — volume ${p.volume} — status: proposed (run approve-view to activate)`);
+  }
+  if (result.suppressed.length > 0) {
+    console.log(`\n[dtw] Suppressed ${result.suppressed.length} cluster(s):`);
+    for (const s of result.suppressed) {
+      console.log(`  volume=${s.volume}: ${s.reason}`);
+      console.log(`    queries: ${s.queries.join(", ")}`);
+    }
   }
 }
 

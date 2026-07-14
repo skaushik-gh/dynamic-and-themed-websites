@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "@dtw/db";
 import { CATEGORIES } from "./classify.js";
+import { withRetry } from "./http.js";
 import { checkHubPageQuality } from "./qa.js";
 
 // Sonnet, not Haiku — this is user-facing published prose, not a bounded
@@ -19,10 +20,6 @@ function getClient(): Anthropic {
   return cachedClient;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 interface RelevantPage {
   pageId: string;
   url: string;
@@ -33,9 +30,9 @@ interface RelevantPage {
 }
 
 async function writeIntro(prompt: string): Promise<string> {
-  const client = getClient();
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
+  return withRetry(
+    async () => {
+      const client = getClient();
       const message = await client.messages.create({
         model: MODEL,
         max_tokens: 600,
@@ -43,18 +40,9 @@ async function writeIntro(prompt: string): Promise<string> {
       });
       const text = message.content.find((b): b is Anthropic.TextBlock => b.type === "text");
       return text?.text.trim() ?? "";
-    } catch (err) {
-      const status = (err as { status?: number }).status;
-      if (status === 429 && attempt < MAX_RETRIES) {
-        const delay = DEFAULT_RETRY_DELAY_MS * 2 ** attempt;
-        console.warn(`[generate] rate limited, retrying in ${(delay / 1000).toFixed(0)}s (attempt ${attempt + 1}/${MAX_RETRIES})...`);
-        await sleep(delay);
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw new Error("writeIntro: exhausted retries after repeated rate limiting");
+    },
+    { maxRetries: MAX_RETRIES, baseDelayMs: DEFAULT_RETRY_DELAY_MS, label: "generate" },
+  );
 }
 
 export function slugifyCategory(category: string): string {

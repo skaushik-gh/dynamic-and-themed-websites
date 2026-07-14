@@ -28,9 +28,20 @@ function averageVectors(vectors: number[][]): number[] {
 const TOP_K_PAGES_PER_QUERY = 5;
 
 export interface MatchedQuery {
+  queryId: string;
   term: string;
   count: number;
   matchedPageIds: string[];
+  /**
+   * Top-K matches by raw score, WITHOUT the unclaimed-page preference —
+   * used only for dedup against existing views. The unclaimed preference
+   * is right for clustering (keeps a genuinely new topic's vector from
+   * being dragged toward an existing view's vocabulary) but wrong for
+   * dedup: it would strip out exactly the pages that prove "this query is
+   * actually about an already-covered topic," making every re-derivation
+   * of an existing view look falsely novel.
+   */
+  allMatchedPageIds: string[];
   vector: number[];
 }
 
@@ -146,10 +157,15 @@ export async function matchQueriesToPages(siteId: string, period: string): Promi
       continue;
     }
 
+    // Unfiltered top-K (no unclaimed preference), for dedup only.
+    const allMatched = selectDiverse(allScored, TOP_K_PAGES_PER_QUERY, new Map());
+
     matched.push({
+      queryId: q.id,
       term: q.term,
       count: q.count,
       matchedPageIds: scored.map((p) => p.id),
+      allMatchedPageIds: allMatched.map((p) => p.id),
       vector: averageVectors(scored.map((p) => p.vector)),
     });
   }
@@ -158,17 +174,19 @@ export async function matchQueriesToPages(siteId: string, period: string): Promi
 }
 
 export interface QueryCluster {
-  queries: { term: string; count: number }[];
+  queries: { queryId: string; term: string; count: number }[];
   matchedPageIds: string[];
+  allMatchedPageIds: string[];
   volume: number;
 }
 
 interface InternalCluster {
-  queries: { term: string; count: number }[];
+  queries: { queryId: string; term: string; count: number }[];
   volume: number;
   vectors: number[][];
   centroid: number[];
   pageIdSet: Set<string>;
+  allPageIdSet: Set<string>;
 }
 
 const CLUSTER_SIMILARITY_THRESHOLD = 0.85;
@@ -189,18 +207,20 @@ export function clusterQueries(matched: MatchedQuery[]): QueryCluster[] {
     }
 
     if (best && bestSim >= CLUSTER_SIMILARITY_THRESHOLD) {
-      best.queries.push({ term: item.term, count: item.count });
+      best.queries.push({ queryId: item.queryId, term: item.term, count: item.count });
       best.volume += item.count;
       best.vectors.push(item.vector);
       best.centroid = averageVectors(best.vectors);
       for (const id of item.matchedPageIds) best.pageIdSet.add(id);
+      for (const id of item.allMatchedPageIds) best.allPageIdSet.add(id);
     } else {
       clusters.push({
-        queries: [{ term: item.term, count: item.count }],
+        queries: [{ queryId: item.queryId, term: item.term, count: item.count }],
         volume: item.count,
         vectors: [item.vector],
         centroid: item.vector,
         pageIdSet: new Set(item.matchedPageIds),
+        allPageIdSet: new Set(item.allMatchedPageIds),
       });
     }
   }
@@ -208,6 +228,7 @@ export function clusterQueries(matched: MatchedQuery[]): QueryCluster[] {
   return clusters.map((c) => ({
     queries: c.queries,
     matchedPageIds: [...c.pageIdSet],
+    allMatchedPageIds: [...c.allPageIdSet],
     volume: c.volume,
   }));
 }

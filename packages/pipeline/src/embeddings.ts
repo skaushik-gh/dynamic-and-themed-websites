@@ -1,3 +1,5 @@
+import { RetryableError, sleep, withRetry } from "./http.js";
+
 const VOYAGE_API_URL = "https://api.voyageai.com/v1/embeddings";
 export const EMBEDDING_MODEL_NAME = "voyage-3.5-lite";
 
@@ -26,49 +28,34 @@ function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function retryDelayMs(res: Response, attempt: number): number {
-  const retryAfter = res.headers.get("retry-after");
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-    if (!Number.isNaN(seconds)) return seconds * 1000;
-  }
-  // Exponential backoff as a fallback (Voyage's free-tier limit is a low
-  // requests-per-minute cap, so this needs to be able to wait tens of
-  // seconds, not milliseconds).
-  return DEFAULT_RETRY_DELAY_MS * 2 ** attempt;
-}
-
 async function embedBatch(batch: string[], apiKey: string): Promise<number[][]> {
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const res = await fetch(VOYAGE_API_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ input: batch, model: EMBEDDING_MODEL_NAME }),
-    });
+  return withRetry(
+    async () => {
+      const res = await fetch(VOYAGE_API_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ input: batch, model: EMBEDDING_MODEL_NAME }),
+      });
 
-    if (res.status === 429 && attempt < MAX_RETRIES) {
-      const delay = retryDelayMs(res, attempt);
-      console.warn(`[embeddings] rate limited, retrying in ${(delay / 1000).toFixed(0)}s (attempt ${attempt + 1}/${MAX_RETRIES})...`);
-      await sleep(delay);
-      continue;
-    }
+      if (res.status === 429) {
+        const retryAfter = res.headers.get("retry-after");
+        const seconds = retryAfter ? Number(retryAfter) : NaN;
+        throw new RetryableError("rate limited", !Number.isNaN(seconds) ? seconds * 1000 : undefined);
+      }
 
-    if (!res.ok) {
-      const body = await res.text();
-      throw new Error(`Voyage embeddings request failed: HTTP ${res.status} ${body}`);
-    }
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`Voyage embeddings request failed: HTTP ${res.status} ${body}`);
+      }
 
-    const data = (await res.json()) as VoyageEmbeddingResponse;
-    return [...data.data].sort((a, b) => a.index - b.index).map((item) => item.embedding);
-  }
-  throw new Error("Voyage embeddings request failed: exhausted retries after repeated rate limiting");
+      const data = (await res.json()) as VoyageEmbeddingResponse;
+      return [...data.data].sort((a, b) => a.index - b.index).map((item) => item.embedding);
+    },
+    { maxRetries: MAX_RETRIES, baseDelayMs: DEFAULT_RETRY_DELAY_MS, label: "embeddings" },
+  );
 }
 
 /** Batched Voyage AI embeddings. API key is read lazily (never at import time). */

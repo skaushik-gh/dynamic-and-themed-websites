@@ -9,3 +9,5 @@ export { checkHubPageQuality } from "./qa.js";
 export type { QAResult } from "./qa.js";
 export { publishHubPages } from "./publish.js";
 export type { PublishResult } from "./publish.js";
+export { withRetry, RetryableError, sleep } from "./http.js";
+export type { WithRetryOptions } from "./http.js";
