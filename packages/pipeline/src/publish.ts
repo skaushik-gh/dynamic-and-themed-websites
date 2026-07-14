@@ -1,4 +1,5 @@
 import { prisma } from "@dtw/db";
+import { computePublishQaText } from "./generate.js";
 import { checkHubPageQuality } from "./qa.js";
 
 export interface PublishResult {
@@ -18,7 +19,8 @@ export async function publishHubPages(viewId: string): Promise<PublishResult> {
   const heldBack: { slug: string; issues: string[] }[] = [];
 
   for (const hp of drafts) {
-    const qa = checkHubPageQuality(hp.bodyMdx, hp.title, hp.metaDescription);
+    const qaText = await computePublishQaText(viewId, hp.slug, hp.bodyMdx);
+    const qa = checkHubPageQuality(qaText, hp.title, hp.metaDescription);
     if (qa.passed) {
       await prisma.hubPage.update({ where: { id: hp.id }, data: { status: "published" } });
       published.push(hp.slug || "(landing)");

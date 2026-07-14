@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getPublishedCategoryLinks, getPublishedHubPage } from "../../../lib/data";
+import CardGrid from "../../../components/CardGrid";
+import { getFeaturedCards, getPublishedHubPage } from "../../../lib/data";
 import { renderMarkdown } from "../../../lib/markdown";
 
 interface Props {
@@ -25,7 +26,7 @@ export default async function ViewLandingPage({ params }: Props) {
   const data = await getPublishedHubPage(site, view, "");
   if (!data) notFound();
 
-  const categoryLinks = await getPublishedCategoryLinks(data.view.id, "");
+  const featured = await getFeaturedCards(data.view.id, 6);
   const path = `/${site}/${view}`;
 
   const jsonLd = {
@@ -40,18 +41,17 @@ export default async function ViewLandingPage({ params }: Props) {
     <main>
       {/* eslint-disable-next-line react/no-danger */}
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
-      <h1>{data.hubPage.title}</h1>
-      {categoryLinks.length > 0 && (
-        <nav aria-label="Categories">
-          {categoryLinks.map((hp) => (
-            <a key={hp.id} href={`${path}/${hp.slug}`} style={{ marginRight: "1em" }}>
-              {hp.title}
-            </a>
-          ))}
-        </nav>
+      <div className="hero">
+        <h1>{data.hubPage.title}</h1>
+        {/* eslint-disable-next-line react/no-danger */}
+        <article dangerouslySetInnerHTML={{ __html: renderMarkdown(data.hubPage.bodyMdx) }} />
+      </div>
+      {featured.length > 0 && (
+        <>
+          <h2 className="section-heading">Featured</h2>
+          <CardGrid cards={featured} />
+        </>
       )}
-      {/* eslint-disable-next-line react/no-danger */}
-      <article dangerouslySetInnerHTML={{ __html: renderMarkdown(data.hubPage.bodyMdx) }} />
     </main>
   );
 }

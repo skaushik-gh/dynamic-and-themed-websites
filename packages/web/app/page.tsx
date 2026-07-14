@@ -7,10 +7,10 @@ export default async function HomePage() {
   });
 
   return (
-    <main>
+    <main className="container">
       <h1>Dynamic &amp; Themed Websites</h1>
       <p>Published microsites:</p>
-      <ul>
+      <ul className="home-list">
         {views.map((v) => (
           <li key={v.id}>
             <a href={`/${v.site.domain}/${v.slug}`}>

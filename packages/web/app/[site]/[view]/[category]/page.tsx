@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getPublishedHubPage } from "../../../../lib/data";
+import CardGrid from "../../../../components/CardGrid";
+import { getCategoryCards, getPublishedHubPage, resolveCategoryName } from "../../../../lib/data";
 import { renderMarkdown } from "../../../../lib/markdown";
 
 interface Props {
@@ -25,6 +26,9 @@ export default async function ViewCategoryPage({ params }: Props) {
   const data = await getPublishedHubPage(site, view, category);
   if (!data) notFound();
 
+  const categoryName = resolveCategoryName(category);
+  const cards = categoryName ? await getCategoryCards(data.view.id, categoryName) : [];
+
   const path = `/${site}/${view}/${category}`;
   const landingPath = `/${site}/${view}`;
 
@@ -41,12 +45,16 @@ export default async function ViewCategoryPage({ params }: Props) {
     <main>
       {/* eslint-disable-next-line react/no-danger */}
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
-      <nav aria-label="Breadcrumb">
-        <a href={landingPath}>{data.view.name}</a> / {data.hubPage.title}
-      </nav>
-      <h1>{data.hubPage.title}</h1>
-      {/* eslint-disable-next-line react/no-danger */}
-      <article dangerouslySetInnerHTML={{ __html: renderMarkdown(data.hubPage.bodyMdx) }} />
+      <p className="breadcrumb">
+        <a href={landingPath}>{data.view.name}</a> / {data.hubPage.title.split("—")[0].trim()}
+      </p>
+      <div className="hero">
+        <h1>{data.hubPage.title}</h1>
+        {/* eslint-disable-next-line react/no-danger */}
+        <article dangerouslySetInnerHTML={{ __html: renderMarkdown(data.hubPage.bodyMdx) }} />
+      </div>
+      <h2 className="section-heading">Pages in this section</h2>
+      <CardGrid cards={cards} />
     </main>
   );
 }

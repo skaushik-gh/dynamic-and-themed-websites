@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "@dtw/db";
+import { CATEGORIES } from "./classify.js";
 import { checkHubPageQuality } from "./qa.js";
 
 // Sonnet, not Haiku — this is user-facing published prose, not a bounded
@@ -56,20 +57,7 @@ async function writeIntro(prompt: string): Promise<string> {
   throw new Error("writeIntro: exhausted retries after repeated rate limiting");
 }
 
-// Card text reuses the excerpt Claude already grounded during
-// classification (M4) rather than re-generating it here — one fewer LLM
-// call per page and one fewer chance to drift from the source content.
-function renderCard(page: RelevantPage): string {
-  let host = "";
-  try {
-    host = new URL(page.url).hostname;
-  } catch {
-    // leave host blank if the URL is somehow unparseable
-  }
-  return `### [${page.title ?? page.url}](${page.url})\n\n${page.excerpt}\n\n*Source: ${host}*`;
-}
-
-function slugifyCategory(category: string): string {
+export function slugifyCategory(category: string): string {
   return category
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -79,6 +67,33 @@ function slugifyCategory(category: string): string {
 function firstSentence(text: string, maxLength: number): string {
   const sentence = text.split(/(?<=[.!?])\s/)[0] ?? text;
   return sentence.length > maxLength ? `${sentence.slice(0, maxLength - 1)}…` : sentence;
+}
+
+/**
+ * The QA "thin content" check needs to reflect the actual substance a
+ * visitor/crawler sees — intro prose plus the real cards rendered from
+ * PageViewRelevance — even though only the prose lives in bodyMdx (cards
+ * are rendered by the web app, not embedded as generated markdown). Used
+ * at publish time, when the in-memory page/category data from generation
+ * is no longer available and must be re-fetched.
+ */
+export async function computePublishQaText(viewId: string, slug: string, bodyMdx: string): Promise<string> {
+  if (slug === "") {
+    const top = await prisma.pageViewRelevance.findMany({
+      where: { viewId, score: { gt: 0 } },
+      orderBy: { score: "desc" },
+      take: 6,
+    });
+    return `${bodyMdx} ${top.map((p) => p.excerpt).join(" ")}`;
+  }
+
+  const categoryName = CATEGORIES.find((c) => slugifyCategory(c) === slug);
+  if (!categoryName) return bodyMdx;
+
+  const rows = await prisma.pageViewRelevance.findMany({
+    where: { viewId, category: categoryName, score: { gt: 0 } },
+  });
+  return `${bodyMdx} ${rows.map((p) => p.excerpt).join(" ")}`;
 }
 
 function buildLandingPrompt(viewName: string, byCategory: Map<string, RelevantPage[]>): string {
@@ -152,44 +167,46 @@ export async function generateHubPages(view: { id: string; name: string; slug: s
   const qaWarnings: { slug: string; issues: string[] }[] = [];
   let pagesGenerated = 0;
 
-  // Landing page
+  // Landing page. bodyMdx is *only* the intro prose — category nav and
+  // featured cards are rendered by the web app straight from
+  // PageViewRelevance, not embedded as LLM-written links/markdown, so a
+  // stale or malformed link can't get baked into generated content. QA
+  // still checks against intro + card excerpts combined (the actual
+  // substance a visitor/crawler sees), even though only the intro is
+  // stored in bodyMdx.
   {
     const intro = await writeIntro(buildLandingPrompt(view.name, byCategory));
-    const categoryLinks = [...byCategory.keys()]
-      .map((cat) => `- [${cat}](/${view.slug}/${slugifyCategory(cat)}) (${byCategory.get(cat)?.length ?? 0} pages)`)
-      .join("\n");
-    const featured = pages.slice(0, 6).map(renderCard).join("\n\n");
-    const bodyMdx = `${intro}\n\n## Explore by category\n\n${categoryLinks}\n\n## Featured\n\n${featured}`;
     const title = `${view.name} at Illinois`;
     const metaDescription = firstSentence(intro, 200);
 
-    const qa = checkHubPageQuality(bodyMdx, title, metaDescription);
+    const qaText = `${intro} ${pages.slice(0, 6).map((p) => p.excerpt).join(" ")}`;
+    const qa = checkHubPageQuality(qaText, title, metaDescription);
     if (!qa.passed) qaWarnings.push({ slug: "(landing)", issues: qa.issues });
 
     await prisma.hubPage.upsert({
       where: { viewId_slug: { viewId: view.id, slug: "" } },
-      create: { viewId: view.id, slug: "", title, metaDescription, bodyMdx, status: "draft" },
-      update: { title, metaDescription, bodyMdx, status: "draft", generatedAt: new Date() },
+      create: { viewId: view.id, slug: "", title, metaDescription, bodyMdx: intro, status: "draft" },
+      update: { title, metaDescription, bodyMdx: intro, status: "draft", generatedAt: new Date() },
     });
     pagesGenerated++;
   }
 
-  // Category pages
+  // Category pages — same principle: bodyMdx is prose only, cards are
+  // rendered from PageViewRelevance by the web app.
   for (const [category, catPages] of byCategory) {
     const intro = await writeIntro(buildCategoryPrompt(view.name, category, catPages));
-    const cards = catPages.map(renderCard).join("\n\n");
-    const bodyMdx = `${intro}\n\n## Pages\n\n${cards}`;
     const title = `${category} — ${view.name} at Illinois`;
     const metaDescription = firstSentence(intro, 200);
     const slug = slugifyCategory(category);
 
-    const qa = checkHubPageQuality(bodyMdx, title, metaDescription);
+    const qaText = `${intro} ${catPages.map((p) => p.excerpt).join(" ")}`;
+    const qa = checkHubPageQuality(qaText, title, metaDescription);
     if (!qa.passed) qaWarnings.push({ slug, issues: qa.issues });
 
     await prisma.hubPage.upsert({
       where: { viewId_slug: { viewId: view.id, slug } },
-      create: { viewId: view.id, slug, title, metaDescription, bodyMdx, status: "draft" },
-      update: { title, metaDescription, bodyMdx, status: "draft", generatedAt: new Date() },
+      create: { viewId: view.id, slug, title, metaDescription, bodyMdx: intro, status: "draft" },
+      update: { title, metaDescription, bodyMdx: intro, status: "draft", generatedAt: new Date() },
     });
     pagesGenerated++;
   }
