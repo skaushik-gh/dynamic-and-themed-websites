@@ -33,6 +33,8 @@ const commands = [
   "run",
   "generate-analytics",
   "discover-views",
+  "approve-view",
+  "sync",
 ] as const;
 
 function parseArgs(args: string[]): Record<string, string> {
@@ -53,15 +55,25 @@ function printUsage() {
   console.log(`Usage: dtw <command> [options]\n\nCommands:\n  ${commands.join("\n  ")}`);
 }
 
-function resolveView(config: SiteConfig, viewArg: string): ViewDefinition {
+// Config.json's views[] is only the seed list for manually-authored
+// views; anything past initial creation is DB-authoritative (this is
+// what lets analytics-discovered views work at all — they only ever
+// exist as View rows, never as config.json entries). Checks config
+// first (fast path, no DB round-trip for the common case), then falls
+// back to a DB lookup by slug/name so prefilter/classify/generate/
+// publish still work standalone against an analytics-discovered view.
+async function resolveViewSpec(config: SiteConfig, siteId: string, viewArg: string): Promise<ViewDefinition> {
   const needle = viewArg.toLowerCase();
-  const match = config.views.find((v) => v.slug.toLowerCase() === needle || v.name.toLowerCase() === needle);
-  if (!match) {
-    const known = config.views.map((v) => v.slug).join(", ");
-    console.error(`Unknown view "${viewArg}". Known views: ${known}`);
-    process.exit(1);
-  }
-  return match;
+  const configMatch = config.views.find((v) => v.slug.toLowerCase() === needle || v.name.toLowerCase() === needle);
+  if (configMatch) return configMatch;
+
+  const dbViews = await prisma.view.findMany({ where: { siteId } });
+  const dbMatch = dbViews.find((v) => v.slug.toLowerCase() === needle || v.name.toLowerCase() === needle);
+  if (dbMatch) return toViewSpec(dbMatch);
+
+  const known = [...new Set([...config.views.map((v) => v.slug), ...dbViews.map((v) => v.slug)])].join(", ");
+  console.error(`Unknown view "${viewArg}". Known views: ${known}`);
+  process.exit(1);
 }
 
 async function getOrCreateSite(domain: string) {
@@ -152,8 +164,8 @@ async function cmdPrefilter(args: Record<string, string>) {
   }
 
   const config = await loadSiteConfig(domain);
-  const view = resolveView(config, viewArg);
   const site = await getOrCreateSite(domain);
+  const view = await resolveViewSpec(config, site.id, viewArg);
   await getOrCreateView(site.id, view);
 
   console.log(`[dtw] Prefiltering "${view.name}" (site: ${domain})...`);
@@ -180,8 +192,8 @@ async function cmdClassify(args: Record<string, string>) {
   }
 
   const config = await loadSiteConfig(domain);
-  const view = resolveView(config, viewArg);
   const site = await getOrCreateSite(domain);
+  const view = await resolveViewSpec(config, site.id, viewArg);
   const viewRow = await getOrCreateView(site.id, view);
 
   console.log(`[dtw] Prefiltering "${view.name}" before classification...`);
@@ -219,8 +231,8 @@ async function cmdGenerate(args: Record<string, string>) {
   }
 
   const config = await loadSiteConfig(domain);
-  const view = resolveView(config, viewArg);
   const site = await getOrCreateSite(domain);
+  const view = await resolveViewSpec(config, site.id, viewArg);
   const viewRow = await getOrCreateView(site.id, view);
 
   console.log(`[dtw] Generating hub pages for "${view.name}"...`);
@@ -253,8 +265,8 @@ async function cmdPublish(args: Record<string, string>) {
   }
 
   const config = await loadSiteConfig(domain);
-  const view = resolveView(config, viewArg);
   const site = await getOrCreateSite(domain);
+  const view = await resolveViewSpec(config, site.id, viewArg);
   const viewRow = await getOrCreateView(site.id, view);
 
   const result = await publishHubPages(viewRow.id);
@@ -337,6 +349,100 @@ async function cmdDiscoverViews(args: Record<string, string>) {
   }
 }
 
+async function cmdApproveView(args: Record<string, string>) {
+  const domain = args.site;
+  const viewArg = args.view;
+  if (!domain || !viewArg) {
+    console.error("Usage: dtw approve-view --site=<domain> --view=<slug-or-name>");
+    process.exit(1);
+  }
+
+  const site = await getOrCreateSite(domain);
+  const needle = viewArg.toLowerCase();
+  const proposed = await prisma.view.findMany({ where: { siteId: site.id, status: "proposed" } });
+  const view = proposed.find((v) => v.slug.toLowerCase() === needle || v.name.toLowerCase() === needle);
+
+  if (!view) {
+    const known = proposed.map((v) => v.slug).join(", ") || "(none)";
+    console.error(`No proposed view "${viewArg}" found. Proposed views: ${known}`);
+    process.exit(1);
+  }
+
+  await prisma.view.update({ where: { id: view.id }, data: { status: "pending" } });
+  console.log(`[dtw] Approved "${view.name}" (${view.slug}) — status: proposed -> pending.`);
+  console.log(`[dtw] Run \`dtw sync --site=${domain}\` to build and publish it.`);
+}
+
+async function cmdSync(args: Record<string, string>) {
+  const domain = args.site;
+  if (!domain) {
+    console.error("Usage: dtw sync --site=<domain>");
+    process.exit(1);
+  }
+
+  const syncStart = Date.now();
+  const config = await loadSiteConfig(domain);
+  const site = await getOrCreateSite(domain);
+
+  console.log(`[dtw] === sync: ${domain} ===`);
+
+  console.log(`\n[dtw] Crawling ${domain}...`);
+  const maxPages = args["max-pages"] ? Number(args["max-pages"]) : undefined;
+  const maxDepth = args["max-depth"] ? Number(args["max-depth"]) : undefined;
+  const crawlStats = await crawlSite(site.id, config, { maxPages, maxDepth });
+  console.log(
+    `  ${crawlStats.pagesCrawled} pages crawled in ${(crawlStats.durationMs / 1000).toFixed(1)}s (${crawlStats.pagesRenderedWithPlaywright} via Playwright)`,
+  );
+
+  // No --views flag: builds ViewSpecs from every non-proposed DB View row
+  // for the site (manual + analytics alike) — this is what makes the loop
+  // actually closed. "proposed" views are excluded deliberately; they wait
+  // for approve-view.
+  const activeViews = await prisma.view.findMany({ where: { siteId: site.id, status: { not: "proposed" } } });
+  if (activeViews.length === 0) {
+    console.log(`\n[dtw] No active views for ${domain} — nothing pending/classified/generated/published. Nothing to sync.`);
+    return;
+  }
+
+  console.log(`\n[dtw] Active views: ${activeViews.map((v) => `${v.name} (${v.source})`).join(", ")}`);
+
+  const perView: { name: string; slug: string; relevant: number; generated: number; published: number }[] = [];
+
+  for (const viewRow of activeViews) {
+    const view = toViewSpec(viewRow);
+    console.log(`\n[dtw] --- ${view.name} (${viewRow.source}) ---`);
+
+    const prefiltered = await prefilterPagesForView(site.id, view);
+    console.log(`  Prefilter: ${prefiltered.candidates.length} candidates (${prefiltered.embeddingsComputed} embeddings computed)`);
+
+    const classifyResult = await classifyPagesForView(view, prefiltered.candidates);
+    console.log(
+      `  Classify: ${classifyResult.relevant} relevant, ${classifyResult.classified} newly classified, ${classifyResult.skippedUnchanged} unchanged/skipped`,
+    );
+
+    const genResult = await generateHubPages(viewRow);
+    console.log(`  Generate: ${genResult.pagesGenerated} hub pages (${genResult.qaWarnings.length} QA warnings)`);
+
+    const pubResult = await publishHubPages(viewRow.id);
+    console.log(`  Publish: ${pubResult.published.length} published, ${pubResult.heldBack.length} held back`);
+
+    perView.push({
+      name: view.name,
+      slug: view.slug,
+      relevant: classifyResult.relevant,
+      generated: genResult.pagesGenerated,
+      published: pubResult.published.length,
+    });
+  }
+
+  const totalDuration = ((Date.now() - syncStart) / 1000).toFixed(1);
+  console.log(`\n[dtw] === sync complete in ${totalDuration}s ===`);
+  console.log(`  Pages crawled: ${crawlStats.pagesCrawled}`);
+  for (const v of perView) {
+    console.log(`  /${domain}/${v.slug}: ${v.relevant} relevant -> ${v.generated} generated -> ${v.published} published`);
+  }
+}
+
 async function cmdRun(args: Record<string, string>) {
   const domain = args.site;
   const viewsArg = args.views;
@@ -347,13 +453,14 @@ async function cmdRun(args: Record<string, string>) {
 
   const runStart = Date.now();
   const config = await loadSiteConfig(domain);
-  const views = viewsArg
-    .split(",")
-    .map((v) => v.trim())
-    .filter(Boolean)
-    .map((v) => resolveView(config, v));
-
   const site = await getOrCreateSite(domain);
+  const views = await Promise.all(
+    viewsArg
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean)
+      .map((v) => resolveViewSpec(config, site.id, v)),
+  );
 
   console.log(`[dtw] === run: ${domain} (views: ${views.map((v) => v.name).join(", ")}) ===`);
 
@@ -453,6 +560,12 @@ async function main() {
       break;
     case "discover-views":
       await cmdDiscoverViews(args);
+      break;
+    case "approve-view":
+      await cmdApproveView(args);
+      break;
+    case "sync":
+      await cmdSync(args);
       break;
     default:
       console.log(
